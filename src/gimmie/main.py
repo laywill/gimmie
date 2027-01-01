@@ -2,12 +2,32 @@
 """Main module for the Gimmie file downloader."""
 
 import argparse
+import getpass
 import os
 import sys
 import time
 from urllib.parse import urlparse
 
 import requests
+
+
+def resolve_auth(username=None, password=None):
+    """Resolve HTTP Basic Auth credentials from arguments, environment, or prompt."""
+    resolved_user = (
+        username if username is not None else os.environ.get("GIMMIE_USERNAME")
+    )
+    resolved_pass = (
+        password if password is not None else os.environ.get("GIMMIE_PASSWORD")
+    )
+
+    if resolved_user is None and resolved_pass is None:
+        return None
+    if resolved_user is None:
+        raise ValueError("Password provided without a username")
+    if resolved_pass is None:
+        resolved_pass = getpass.getpass(f"Password for {resolved_user}: ")
+
+    return (resolved_user, resolved_pass)
 
 
 def prepare_file_paths(url, destination_folder):
@@ -60,13 +80,15 @@ def cleanup_download(success, temp_path, file_path=None):
     return False
 
 
-def make_request(url, headers, timeout_tuple):
+def make_request(url, headers, timeout_tuple, auth=None):
     """Make HTTP request with proper error handling."""
-    return requests.get(url, stream=True, timeout=timeout_tuple, headers=headers)
+    return requests.get(
+        url, stream=True, timeout=timeout_tuple, headers=headers, auth=auth
+    )
 
 
 def handle_resume_response(
-    response, url, downloaded_bytes, temp_path, timeout_tuple, file_mode
+    response, url, downloaded_bytes, temp_path, timeout_tuple, file_mode, auth=None
 ):
     """Handle response when attempting to resume a download."""
     # Check if the server supports resume
@@ -79,7 +101,7 @@ def handle_resume_response(
         downloaded_bytes = 0
         file_mode = "wb"
         # Make a new request without the Range header
-        response = make_request(url, {}, timeout_tuple)
+        response = make_request(url, {}, timeout_tuple, auth=auth)
 
     response.raise_for_status()  # Raise an exception for HTTP errors
 
@@ -206,6 +228,7 @@ def download_file(
     total_timeout=None,
     retry_count=3,
     attempt_resume=True,
+    auth=None,
 ):
     """
     Download a file from a URL to the specified destination folder with timeout handling
@@ -229,12 +252,18 @@ def download_file(
 
             # Make the HTTP request
             timeout_tuple = (connect_timeout, read_timeout)
-            response = make_request(url, headers, timeout_tuple)
+            response = make_request(url, headers, timeout_tuple, auth=auth)
 
             # Handle resume-related response adjustments
             response, downloaded_bytes, file_mode, supports_resume = (
                 handle_resume_response(
-                    response, url, downloaded_bytes, temp_path, timeout_tuple, file_mode
+                    response,
+                    url,
+                    downloaded_bytes,
+                    temp_path,
+                    timeout_tuple,
+                    file_mode,
+                    auth=auth,
                 )
             )
 
@@ -295,6 +324,7 @@ def download_files_from_list(
     total_timeout=None,
     retry_count=3,
     attempt_resume=True,
+    auth=None,
 ):
     """
     Download multiple files from a list of URLs
@@ -311,6 +341,7 @@ def download_files_from_list(
             total_timeout=total_timeout,
             retry_count=retry_count,
             attempt_resume=attempt_resume,
+            auth=auth,
         ):
             successful += 1
 
@@ -360,8 +391,26 @@ def main():
         action="store_true",
         help="Do not attempt to resume partial downloads",
     )
+    parser.add_argument(
+        "-u",
+        "--username",
+        default=None,
+        help="Username for HTTP Basic Auth (or set GIMMIE_USERNAME)",
+    )
+    parser.add_argument(
+        "-p",
+        "--password",
+        default=None,
+        help="Password for HTTP Basic Auth (or set GIMMIE_PASSWORD; prompts if omitted)",
+    )
 
     args = parser.parse_args()
+
+    try:
+        auth = resolve_auth(args.username, args.password)
+    except ValueError as e:
+        print(f"Authentication error: {e}")
+        return 1
 
     # Read URLs from the specified file
     urls = read_urls_from_file(args.url_file)
@@ -381,6 +430,7 @@ def main():
         total_timeout=args.total_timeout,
         retry_count=args.retry,
         attempt_resume=not args.no_resume,
+        auth=auth,
     )
     return 0
 
