@@ -1,5 +1,6 @@
 import base64
 import sys
+from unittest.mock import patch
 
 import pytest
 import responses
@@ -19,30 +20,29 @@ def _expected_basic_header(username, password):
     return f"Basic {token}"
 
 
-def test_resolve_auth_none(monkeypatch):
-    monkeypatch.delenv("GIMMIE_USERNAME", raising=False)
-    monkeypatch.delenv("GIMMIE_PASSWORD", raising=False)
-    assert resolve_auth() is None
+def test_resolve_auth_none():
+    with patch.dict("os.environ", {}, clear=True):
+        assert resolve_auth() is None
 
 
 def test_resolve_auth_cli_and_env(monkeypatch):
-    monkeypatch.setenv("GIMMIE_USERNAME", "envuser")
-    monkeypatch.setenv("GIMMIE_PASSWORD", "envpass")
-    assert resolve_auth() == ("envuser", "envpass")
-    assert resolve_auth("cliuser", "clipass") == ("cliuser", "clipass")
+    monkeypatch.setenv("GIMMIE_USERNAME", "env_user")
+    monkeypatch.setenv("GIMMIE_PASSWORD", "env_pass")
+    assert resolve_auth() == ("env_user", "env_pass")
+    assert resolve_auth("cli_user", "cli_pass") == ("cli_user", "cli_pass")
 
 
 def test_resolve_auth_prompts_when_password_omitted(monkeypatch):
-    monkeypatch.delenv("GIMMIE_USERNAME", raising=False)
-    monkeypatch.delenv("GIMMIE_PASSWORD", raising=False)
     monkeypatch.setattr("gimmie.main.getpass.getpass", lambda _prompt: "prompted-pass")
-    assert resolve_auth("alice", None) == ("alice", "prompted-pass")
+    with patch.dict("os.environ", {}, clear=True):
+        assert resolve_auth("alice", None) == ("alice", "prompted-pass")
 
 
-def test_resolve_auth_rejects_password_without_username(monkeypatch):
-    monkeypatch.delenv("GIMMIE_USERNAME", raising=False)
-    monkeypatch.delenv("GIMMIE_PASSWORD", raising=False)
-    with pytest.raises(ValueError, match="username"):
+def test_resolve_auth_rejects_password_without_username():
+    with (
+        patch.dict("os.environ", {}, clear=True),
+        pytest.raises(ValueError, match="username"),
+    ):
         resolve_auth(None, "orphan-pass")
 
 
@@ -109,7 +109,9 @@ def test_handle_resume_response_preserves_basic_auth_on_200_fallback(tmp_path):
         status=200,
         match=[responses.matchers.header_matcher({"Authorization": expected_auth})],
     )
-    initial_resp = make_request(url, {"Range": "bytes=7-"}, (5, 10), auth=("bob", "pw"))
+    initial_response = make_request(
+        url, {"Range": "bytes=7-"}, (5, 10), auth=("bob", "pw")
+    )
     # Follow-up non-ranged retry must still carry Basic Auth
     responses.add(
         responses.GET,
@@ -118,10 +120,10 @@ def test_handle_resume_response_preserves_basic_auth_on_200_fallback(tmp_path):
         status=200,
         match=[responses.matchers.header_matcher({"Authorization": expected_auth})],
     )
-    new_resp, downloaded, mode, supports_resume = handle_resume_response(
-        initial_resp, url, 7, str(temp_path), (5, 10), "ab", auth=("bob", "pw")
+    new_response, downloaded, mode, supports_resume = handle_resume_response(
+        initial_response, url, 7, str(temp_path), (5, 10), "ab", auth=("bob", "pw")
     )
-    assert new_resp.status_code == 200
+    assert new_response.status_code == 200
     assert downloaded == 0
     assert mode == "wb"
     assert supports_resume is False
@@ -178,11 +180,10 @@ def test_download_files_from_list_and_cli_main_with_basic_auth(tmp_path, monkeyp
     assert (cli_dir / "item.txt").read_bytes() == b"from-cli"
 
     # Password without username should exit non-zero cleanly
-    monkeypatch.delenv("GIMMIE_USERNAME", raising=False)
-    monkeypatch.delenv("GIMMIE_PASSWORD", raising=False)
     monkeypatch.setattr(
         sys,
         "argv",
-        ["gimmie", str(url_list_file), "-d", str(cli_dir), "--password", "onlypass"],
+        ["gimmie", str(url_list_file), "-d", str(cli_dir), "--password", "only_pass"],
     )
-    assert main() == 1
+    with patch.dict("os.environ", {}, clear=True):
+        assert main() == 1
